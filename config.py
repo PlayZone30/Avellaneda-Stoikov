@@ -10,6 +10,8 @@ SYMBOL = "BTCUSDT"               # Binance format (no dash)
 PAIR   = "BTC-USDT"              # internal display format
 TESTNET_REST = "https://testnet.binancefuture.com/fapi"
 TESTNET_WS   = "wss://stream.binancefuture.com"
+MAINNET_REST = "https://fapi.binance.com/fapi"
+MAINNET_WS   = "wss://fstream.binance.com"
 MAINNET_WS   = "wss://fstream.binance.com"
 PRICE_DECIMALS  = 1              # BTCUSDT tick size is 0.1 on Perp
 AMOUNT_DECIMALS = 3              # BTCUSDT min quantity is 0.001
@@ -28,8 +30,8 @@ INITIAL_USDT = 5000.0   # starting USDT for paper maker
 # ─────────────────────────────────────────────────────────────
 RISK_FACTOR            = 1.0    # γ — inventory risk aversion
 ORDER_AMOUNT           = 0.002  # BTC per order level  (0.002 × $50k = $100 min notional floor)
-MIN_NOTIONAL           = 100.0  # Binance Perp minimum order notional (USDT)
-MIN_SPREAD_PCT         = 0.3    # 0.3% minimum spread (= min_spread: 0.003 in yml × 100)
+MIN_NOTIONAL           = 5.0    # Minimum order notional (USDT)
+MIN_SPREAD_PCT         = 0.02   # 0.02% minimum spread (to compete near top-of-book)
 INVENTORY_TARGET_PCT   = 50     # 50% BTC target (inventory_target_base = 0.5)
 ORDER_REFRESH_SECS     = 30     # re-quote interval
 ORDER_REFRESH_TOLERANCE_PCT = 0.1  # cancel/replace only if price moved > 0.1%
@@ -43,7 +45,7 @@ FILLED_ORDER_DELAY_SECS = 10    # wait after a fill before re-quoting that side
 # ─────────────────────────────────────────────────────────────
 # HEDGE PARAMETERS
 # ─────────────────────────────────────────────────────────────
-HEDGE_THRESHOLD_BTC  = 0.001   # min net BTC imbalance before hedging
+HEDGE_THRESHOLD_BTC  = 0.1   # min net BTC imbalance before hedging
 PAIRED_FILL_WAIT_MS  = 5       # ms to wait for opposite-side fill before firing hedge
 # NOTE: HEDGE_SLIPPAGE is no longer a fixed constant.
 #   Slippage is now computed as the real difference between the maker fill price

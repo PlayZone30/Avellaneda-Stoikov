@@ -49,14 +49,9 @@ def _client_order_id(side: str, level: int) -> str:
 
 async def cancel_all_maker_orders(client: BinanceClient, inv: Inventory) -> bool:
     """Returns True if cancels succeeded (safe to place new orders)."""
-    try:
-        await client.cancel_all_orders(cfg.SYMBOL)
-        inv.clear_orders()
-        log.debug("Cancelled all maker orders.")
-        return True
-    except Exception as e:
-        log.warning(f"Cancel all orders failed: {e} — skipping placement to avoid duplicate orders.")
-        return False
+    inv.clear_orders()
+    log.debug("Simulated: Cancelled all maker orders.")
+    return True
 
 
 async def place_maker_orders(
@@ -64,12 +59,11 @@ async def place_maker_orders(
     inv: Inventory,
     quotes: list[dict],
 ):
-    """Place all quotes from AS model. Skip sides still in filled_order_delay."""
+    """Place all quotes from AS model as simulated offline orders."""
     for i, q in enumerate(quotes):
         side   = q["side"]
         price  = round(q["price"], cfg.PRICE_DECIMALS)
 
-        # Enforce Binance minimum notional ($100): clip amount up if needed
         raw_amount = max(q["amount"], cfg.MIN_NOTIONAL / price)
         amount = round(raw_amount, cfg.AMOUNT_DECIMALS)
 
@@ -80,20 +74,18 @@ async def place_maker_orders(
             continue
 
         coid = _client_order_id(side, i)
-        try:
-            resp = await client.place_maker_order(side, price, amount, client_order_id=coid)
-            if "orderId" in resp:
-                inv.add_order(OpenOrder(
-                    order_id=resp["orderId"],
-                    client_order_id=coid,
-                    side=side,
-                    price=price,
-                    amount=amount,
-                    placed_at=time.time(),
-                ))
-                log.debug(f"Order placed: {side} {amount} @ {price}  id={resp['orderId']}")
-        except Exception as e:
-            log.warning(f"Place order failed ({side} {amount} @ {price}): {e}")
+        # Fake a Binance order ID for local tracking
+        fake_order_id = int(time.time() * 1000) + i
+        
+        inv.add_order(OpenOrder(
+            order_id=fake_order_id,
+            client_order_id=coid,
+            side=side,
+            price=price,
+            amount=amount,
+            placed_at=time.time(),
+        ))
+        log.debug(f"Simulated Order placed: {side} {amount} @ {price}  id={fake_order_id}")
 
 
 # ─────────────────────────────────────────────────────────────
@@ -116,13 +108,8 @@ async def main():
     vol_ind = InstantVolatility(cfg.VOL_WINDOW)
     ti_ind  = TradingIntensity(cfg.KAPPA_WINDOW)
 
-    # One-time setup (errors are non-fatal — paper hedge doesn't need real perp config)
-    try:
-        await client.set_leverage(5)
-        await client.set_position_mode_oneway()
-        log.info("Exchange setup complete.")
-    except Exception as e:
-        log.warning(f"Exchange setup skipped ({e}) — continuing with defaults.")
+    # One-time setup (Skipped for simulated paper trader)
+    log.info("Exchange setup complete. (Pure local paper trader)")
 
     # State shared across callbacks (no lock needed — single event loop)
     last_refresh    = 0.0
@@ -153,6 +140,14 @@ async def main():
             sigma        = vol_ind.current_value
             alpha, kappa = ti_ind.current_value
             last_indicator_update = now
+
+            if current_quotes:
+                log.info(
+                    f"mid={mid:.2f}  r={current_quotes[0]['price'] if len(current_quotes) > 0 else 0:.2f}  "
+                    f"δ={ti_ind.current_value[0]:.3f}%  "
+                    f"bid={current_quotes[0]['price'] if len(current_quotes) > 0 else 0:.2f}  ask={current_quotes[1]['price'] if len(current_quotes) > 1 else 0:.2f}  "
+                    f"net_btc={inv.net_btc:.6f}  hedge={inv.hedge_position:.6f}"
+                )
 
         # Sticky kappa: once estimated, never roll back to 0 on a bad tick.
         # A single failed curve_fit (returning kappa≈0) would otherwise drop
@@ -191,7 +186,6 @@ async def main():
                 current_quotes = new_quotes
                 last_refresh = now
 
-        # Write AS state to DB (throttled to every 5s to avoid DB bloat)
         if now - last_db_write > 5.0:
             await db.write_as_state({
                 "timestamp":         now,
@@ -212,16 +206,46 @@ async def main():
             })
             last_db_write = now
 
-        log.info(
-            f"mid={mid:.2f}  r={result['reservation_price']:.2f}  "
-            f"δ={result['optimal_spread_pct']:.3f}%  "
-            f"bid={result['optimal_bid']:.2f}  ask={result['optimal_ask']:.2f}  "
-            f"q={result['q']:.4f}  net_btc={inv.net_btc:.6f}  hedge={inv.hedge_position:.6f}"
-        )
-
     # ── aggTrade callback ─────────────────────────────────────
     async def on_trade(trade: dict):
         ti_ind.register_trade(trade["timestamp"], trade["price"], trade["amount"])
+        
+        # Local Match Engine: Cross live trades against our open simulated quotes
+        trade_price = trade["price"]
+        trade_side  = trade["side"]   # 'SELL' means market sold into bids, 'BUY' means market bought from asks
+        
+        for order in list(inv.get_open_orders()):
+            # If trade_side is SELL, it pushes price down. If it drops past our BUY order, it fills us.
+            if trade_side == "SELL" and order.side == "BUY" and trade_price <= order.price:
+                log.info(f"Mainnet SELL executed at {trade_price:.2f} — crossing our BUY limit of {order.price:.2f}!")
+                fill_dict = {
+                    "order_id": order.order_id,
+                    "client_order_id": order.client_order_id,
+                    "side": order.side,
+                    "price": order.price,  # we get filled at our limit price
+                    "quantity": order.amount,
+                    "cumulative_qty": order.amount,
+                    "status": "FILLED",
+                    "timestamp": trade["timestamp"],
+                    "symbol": cfg.SYMBOL
+                }
+                await on_fill(fill_dict)
+                
+            # If trade_side is BUY, it pushes price up. If it climbs past our SELL order, it fills us.
+            elif trade_side == "BUY" and order.side == "SELL" and trade_price >= order.price:
+                log.info(f"Mainnet BUY executed at {trade_price:.2f} — crossing our SELL limit of {order.price:.2f}!")
+                fill_dict = {
+                    "order_id": order.order_id,
+                    "client_order_id": order.client_order_id,
+                    "side": order.side,
+                    "price": order.price,  # we get filled at our limit price
+                    "quantity": order.amount,
+                    "cumulative_qty": order.amount,
+                    "status": "FILLED",
+                    "timestamp": trade["timestamp"],
+                    "symbol": cfg.SYMBOL
+                }
+                await on_fill(fill_dict)
 
     # ── User stream fill callback ─────────────────────────────
     async def on_fill(fill: dict):
@@ -279,11 +303,11 @@ async def main():
         pending_hedge = asyncio.create_task(fire_after_wait())
 
     # ── Run all streams concurrently ──────────────────────────
-    log.info("Starting PMM + paper hedge system...")
+    log.info("Starting PMM + Pure Paper Hedge system (Mainnet feed)...")
     await asyncio.gather(
         client.subscribe_book_ticker(cfg.SYMBOL, on_book_tick),
         client.subscribe_agg_trade(cfg.SYMBOL, on_trade),
-        client.subscribe_user_stream(on_fill),
+        # subscribe_user_stream is removed because Maker tracking is now local
         hedge.run_funding_accrual_loop(),
     )
 

@@ -30,8 +30,8 @@ log = logging.getLogger(__name__)
 # ─────────────────────────────────────────────────────────────
 # Constants
 # ─────────────────────────────────────────────────────────────
-REST_BASE = cfg.TESTNET_REST          # e.g. https://testnet.binancefuture.com/fapi
-WS_BASE   = cfg.TESTNET_WS           # e.g. wss://stream.binancefuture.com
+REST_BASE = cfg.MAINNET_REST         # e.g. https://fapi.binance.com/fapi
+WS_BASE   = cfg.MAINNET_WS           # e.g. wss://fstream.binance.com
 LISTEN_KEY_REFRESH_SECS = 1800       # refresh every 30 min
 
 
